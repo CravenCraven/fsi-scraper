@@ -3,6 +3,8 @@
 Book: Português para principiantes (UW-Madison), CC BY-NC-SA 4.0.
 """
 
+import re
+
 from bs4 import BeautifulSoup
 
 from ppp_helpers import epub, pages, kind,  table_pairs, cell_text
@@ -198,6 +200,291 @@ def que_records():
                        "type": "form", "verb": None, "tense": section,
                        "person": person, "form": form,
                        "built_from": built_from, "group": group}
+
+
+# ---------------------------------------------------------------------------
+# Step 4: the "other" tables. Each one has its own small handler below,
+# and OTHER_TABLES says which handler reads which table.
+# Every handler gets the table's rows (book typos already fixed) and its
+# section, and yields records without licao/table/section;
+# other_records() adds those.
+# ---------------------------------------------------------------------------
+
+# Book typos inside sentences, fixed wherever they show up in these tables.
+TEXT_FIXES = {
+    "você, ele, ela, trouxera": "você, ele, ela trouxera",  # 19/8 stray comma
+    "vocês, tocaram": "vocês tocaram",                       # 5/8 stray comma
+    "vocês ficou": "você ficou",                             # 5/8
+    "speak English.": "speak Chinese.",                      # 20/0
+}
+
+
+def fix(text):
+    for old, new in TEXT_FIXES.items():
+        text = text.replace(old, new)
+    return text
+
+
+def strip_en(text):
+    """'[I had spoken]' -> 'I had spoken'. Also handles a missing bracket (24/10)."""
+    return text.strip().strip("[]").strip()
+
+
+def drop_number(text):
+    """'(1) O que vocês...' -> 'O que vocês...'"""
+    return re.sub(r"^\(\d+\)\s*", "", text.strip())
+
+
+def drop_or(text):
+    """'a vigésima-primeira zona eleitoral OR' -> 'a vigésima-primeira zona eleitoral'"""
+    text = text.strip()
+    return text[:-3].strip() if text.endswith(" OR") else text
+
+
+def drop_etc(text):
+    """'sirvo, serve, etc.' -> 'sirvo, serve'"""
+    text = text.strip()
+    for end in (", etc.", " etc.", "etc."):
+        if text.endswith(end):
+            text = text[: -len(end)]
+            break
+    return text.strip(" ,")
+
+
+def pair(pt, en, **labels):
+    return {"type": "pair", "pt": pt.strip(), "en": en, **labels}
+
+
+# --- conjugation forms -----------------------------------------------------
+
+def pluperfect_forms(rows, section):
+    """19/1, 3, 4, 6, 8: 2x2 Portuguese, then the 2x2 English beside it."""
+    pts = [rows[0][0], rows[0][1], rows[1][0], rows[1][1]]
+    ens = [rows[0][2], rows[0][3], rows[1][2], rows[1][3]]
+    for person, form, en in zip(PERSONS_2X2, pts, ens):
+        yield {"type": "form", "verb": None, "tense": section,
+               "person": person, "form": form, "en": strip_en(en)}
+
+
+def built_from_forms(rows, section):
+    """15/3: 'ficar > fico' | '= fique, fique, fiquemos, fiquem'"""
+    for left, right in rows:
+        verb, _, built_from = left.partition(" > ")
+        forms = right.lstrip("= ").split(", ")
+        for person, form in zip(PERSONS_ROWS, forms):
+            yield {"type": "form", "verb": verb.strip(), "tense": section,
+                   "person": person, "form": form.strip(),
+                   "built_from": built_from.strip()}
+
+
+def haver_tenses(rows, section):
+    """17/7: one row per tense of haver. Tense from column 1, person and verb blank."""
+    for tense, form, en in rows:
+        yield {"type": "form", "verb": None, "tense": tense,
+               "person": None, "form": form, "en": strip_en(en)}
+
+
+# --- rule examples (verb + form, not person by person) ---------------------
+
+def rule(verb, form, built_from=None, but=None):
+    return {"type": "rule_example", "verb": verb.strip(), "form": form.strip(),
+            "built_from": built_from, "but": but}
+
+
+def stem_rule_examples(rows, section):
+    """15/1: 'dizer (digo) = diga, etc.', two per row."""
+    for row in rows:
+        for cell in row:
+            m = re.match(r"(.+?) \((.+?)\) = (.+)", cell)
+            yield rule(m[1], drop_etc(m[3]), built_from=m[2])
+
+
+def arrow_rule_examples(rows, section):
+    """15/4, 15/5: 'pagar > pago' | '= pague, etc.'"""
+    for left, right in rows:
+        verb, _, built_from = left.partition(" > ")
+        yield rule(verb, drop_etc(right.lstrip("= ")), built_from=built_from.strip())
+
+
+def dash_rule_examples(rows, section):
+    """5/7-9: 'tocar – eu toquei' | 'but, você tocou, ...'
+    11/8: 'servir – sirvo, serve, etc.'
+    11/9, 11/10: 'aparecer – apareço – but aparece, etc.'
+    """
+    for row in rows:
+        parts = [p.strip() for p in row[0].split("–")]
+        verb, form = parts[0], drop_etc(parts[1])
+        rest = row[1] if len(row) > 1 else (parts[2] if len(parts) > 2 else None)
+        but = None
+        if rest:
+            but = drop_etc(re.sub(r"^but,?\s*", "", rest))
+        yield rule(verb, form, but=but)
+
+
+# --- pairs -------------------------------------------------------------------
+
+def shared_en_pairs(rows, section):
+    """Two ways to say it; the English is only on the first, so carry it down.
+    15/21, 17/1, 17/2, 4/15, 12/19 (trailing OR), 13/5, 14/7, 16/6, 28/4, 28/5.
+    """
+    en = None
+    for row in rows:
+        if len(row) > 1 and row[1].strip():
+            en = strip_en(row[1])
+        yield pair(drop_or(row[0]), en)
+
+
+def plain_pairs(rows, section):
+    """PT | EN, with or without brackets, with or without (1), (2).
+    5/6, 4/12, 6/24, 6/26, 24/10.
+    """
+    for row in rows:
+        yield pair(drop_number(row[0]), strip_en(drop_number(row[1])))
+
+
+def ser_estar(rows, section):
+    """1/6: SER on the left (cols 1-2), ESTAR on the right (cols 3-4).
+    A row with Portuguese but no English is a label: 'A. Equating' is the rule,
+    '(1) Origin:' or '*NOTE: ...' is the sub-label under it.
+    """
+    labels = {"SER": [None, None], "ESTAR": [None, None]}
+    for row in rows[1:]:
+        row = row + [""] * (4 - len(row))
+        for side, i in (("SER", 0), ("ESTAR", 2)):
+            pt, en = row[i].strip(), row[i + 1].strip()
+            if not pt:
+                continue
+            if not en:
+                if re.match(r"[A-E]\. ", pt):
+                    labels[side] = [pt, None]
+                else:
+                    labels[side][1] = pt
+                continue
+            rule_label, sub = labels[side]
+            yield pair(pt, strip_en(en), side=side, rule=rule_label, sub=sub)
+
+
+def before_after_but(rows, section):
+    """20/0, 20/1: pairs above the BUT row and pairs below it."""
+    side = "before BUT"
+    for row in rows:
+        if row[0].strip() == "BUT":
+            side = "after BUT"
+            continue
+        yield pair(row[0], strip_en(row[1]), side=side)
+
+
+def articles_by_gender_number(rows, section):
+    """1/11: gender in column 1 (carried down), singular pair, then plural pair."""
+    gender = None
+    for row in rows[1:]:
+        if row[0].strip():
+            gender = row[0].strip().rstrip(":").lower()
+        yield pair(row[1], strip_en(row[2]), gender=gender, number="singular")
+        yield pair(row[3], strip_en(row[4]), gender=gender, number="plural")
+
+
+def articles_by_gender(rows, section):
+    """1/15, 1/16: a Masculine column and a Feminine column, 'um professor [a teacher]'."""
+    genders = [g.strip().rstrip(":").lower() for g in rows[0]]
+    for row in rows[1:]:
+        for gender, cell in zip(genders, row):
+            pt, _, en = cell.partition(" [")
+            yield pair(pt, strip_en(en), gender=gender)
+
+
+def demonstratives(rows, section):
+    """3/0: masculine and feminine share one English; number in column 1, carried down."""
+    number = None
+    for label, masc, fem, en in rows[1:]:
+        if label.strip():
+            number = label.strip().lower()
+        for gender, pt in (("masculine", masc), ("feminine", fem)):
+            yield pair(pt, strip_en(en), gender=gender, number=number)
+
+
+def possessives(rows, section):
+    """4/0: masculine and feminine share one English."""
+    for masc, fem, en in rows[1:]:
+        for gender, pt in (("masculine", masc), ("feminine", fem)):
+            yield pair(pt, strip_en(en), gender=gender)
+
+
+def pronoun_pairs(rows, section):
+    """9/1: short form, long form, English. Both Portuguese forms on one record."""
+    for short, long_form, en in rows:
+        yield pair(short, strip_en(en), pt_long=long_form.strip())
+
+
+# --- diminutives, Portuguese only, notes -------------------------------------
+
+def diminutives(rows, section):
+    """26/0-3: base, diminutive. 26/4: singular, plural, diminutive plural."""
+    for row in rows:
+        if len(row) == 3:
+            yield {"type": "diminutive", "base": row[0], "plural": row[1],
+                   "diminutive": row[2]}
+        else:
+            yield {"type": "diminutive", "base": row[0], "plural": None,
+                   "diminutive": row[1]}
+
+
+def portuguese_examples(rows, section):
+    """17/4: Portuguese example sentences, no English."""
+    for row in rows:
+        yield {"type": "example", "pt": row[0]}
+
+
+def english_note(rows, section):
+    """17/0, 29/9: an English-only note on the section, one record per table."""
+    yield {"type": "note", "en": " ".join(row[0].strip() for row in rows)}
+
+
+OTHER_TABLES = {
+    # conjugation forms
+    (19, 1): pluperfect_forms, (19, 3): pluperfect_forms, (19, 4): pluperfect_forms,
+    (19, 6): pluperfect_forms, (19, 8): pluperfect_forms,
+    (15, 3): built_from_forms,
+    (17, 7): haver_tenses,
+    # rule examples
+    (15, 1): stem_rule_examples,
+    (15, 4): arrow_rule_examples, (15, 5): arrow_rule_examples,
+    (5, 7): dash_rule_examples, (5, 8): dash_rule_examples, (5, 9): dash_rule_examples,
+    (11, 8): dash_rule_examples, (11, 9): dash_rule_examples, (11, 10): dash_rule_examples,
+    # pairs, shared English
+    (15, 21): shared_en_pairs, (17, 1): shared_en_pairs, (17, 2): shared_en_pairs,
+    (4, 15): shared_en_pairs, (12, 19): shared_en_pairs, (13, 5): shared_en_pairs,
+    (14, 7): shared_en_pairs, (16, 6): shared_en_pairs, (28, 4): shared_en_pairs,
+    (28, 5): shared_en_pairs,
+    # pairs with labels
+    (1, 11): articles_by_gender_number,
+    (1, 15): articles_by_gender, (1, 16): articles_by_gender,
+    (3, 0): demonstratives,
+    (4, 0): possessives,
+    (1, 6): ser_estar,
+    (20, 0): before_after_but, (20, 1): before_after_but,
+    # other pairs
+    (5, 6): plain_pairs, (4, 12): plain_pairs,
+    (6, 24): plain_pairs, (6, 26): plain_pairs,
+    (24, 10): plain_pairs,
+    (9, 1): pronoun_pairs,
+    # diminutives
+    (26, 0): diminutives, (26, 1): diminutives, (26, 2): diminutives,
+    (26, 3): diminutives, (26, 4): diminutives,
+    # Portuguese only, English-only notes
+    (17, 4): portuguese_examples,
+    (17, 0): english_note, (29, 9): english_note,
+}
+
+
+def other_records():
+    for licao, index, section, t in tables():
+        handler = OTHER_TABLES.get((licao, index))
+        if handler is None:
+            continue
+        rows = [[fix(c) for c in row] for row in table_rows(t)]
+        for rec in handler(rows, section):
+            yield {"licao": licao, "table": index, "section": section, **rec}
 
 
 if __name__ == "__main__":
