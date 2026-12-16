@@ -3,7 +3,10 @@
 Book: Português para principiantes (UW-Madison), CC BY-NC-SA 4.0.
 """
 
+import json
 import re
+from collections import Counter
+from pathlib import Path
 
 from bs4 import BeautifulSoup
 
@@ -487,10 +490,55 @@ def other_records():
             yield {"licao": licao, "table": index, "section": section, **rec}
 
 
+# ---------------------------------------------------------------------------
+# Step 5: everything into one grammar.json, next to vocabulary.json.
+# ---------------------------------------------------------------------------
+
+OUT = Path(".cache/ppp/grammar.json")
+
+SOURCES = [
+    pair_records,                 # step 2
+    title_grid_records,           # step 3
+    pair_grid_records,
+    bare_grid_records,
+    verb_row_records,
+    command_records,
+    personal_infinitive_records,
+    title_header_grid_records,
+    que_records,
+    other_records,                # step 4
+]
+
+
+def all_records():
+    """Every record from every step, in book order.
+
+    Records of the same type all get the same fields: a field one record
+    has and another doesn't (built_from, en, group...) is filled in as None.
+    """
+    records = [r for source in SOURCES for r in source()]
+    records.sort(key=lambda r: (r["licao"], r["table"]))
+    fields = {}
+    for r in records:
+        fields.setdefault(r["type"], {}).update(dict.fromkeys(r))
+    return [{f: r.get(f) for f in fields[r["type"]]} for r in records]
+
+
+def read_twice():
+    """Tables that more than one step read. Should be none."""
+    seen = {}
+    for source in SOURCES:
+        for r in source():
+            seen.setdefault((r["licao"], r["table"]), set()).add(source.__name__)
+    return {table: names for table, names in seen.items() if len(names) > 1}
+
+
 if __name__ == "__main__":
-    records = list(pair_records())
-    print(len(records), "pairs")
+    records = all_records()
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(json.dumps(records, ensure_ascii=False, indent=2))
+    print(len(records), "records written to", OUT)
+    for kind_of, n in Counter(r["type"] for r in records).most_common():
+        print(" ", kind_of, n)
     print(len({(r["licao"], r["table"]) for r in records}), "tables")
-    print(sum(1 for r in records if not r["pt"] or not r["en"]), "with an empty side")
-    for r in records[:3]:
-        print(r)
+    print("tables read twice:", read_twice() or "none")
