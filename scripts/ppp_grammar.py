@@ -45,7 +45,8 @@ def pair_records():
 
 PERSONS_2X2 = ["eu", "nós", "você/ele/ela", "vocês/eles/elas"]
 
-TYPOS = {"incluimos": "incluímos", "inlfuir": "influir"}
+TYPOS = {"incluimos": "incluímos", "inlfuir": "influir",
+         "Presente Indicative": "Present Indicative"}
 def verb_from_title(title):
     name = title.get_text(strip=True).split(": ")[-1]
     if name == "SER/IR":
@@ -98,22 +99,105 @@ def bare_grid_records():
                    "type": kind_of, "verb": None, "tense": section,
                    "person": person, "form": TYPOS.get(form, form)}
 
-VERB_ROW_TABLES = {(15, 2), (29, 6), (29, 7), (29, 8)}
+VERB_ROW_TABLES = {(15, 2), (29, 6), (29, 7), (29, 8),
+                   (21, 0), (21, 1), (22, 0), (22, 1)}
 PERSONS_ROWS = ["eu", "você/ele/ela", "nós", "vocês/eles/elas"]
 
 
+def table_rows(t):
+    """A table as a list of rows, each a list of cell texts. Empty rows dropped."""
+    rows = [[cell_text(c) for c in r.find_all(["td", "th"])]
+            for r in t.find_all("tr")]
+    return [r for r in rows if any(r)]
+
+
 def verb_row_records():
+    """Verbs across the top row, one column per verb, 4 person rows under it.
+
+    Lições 21 and 22 print the top cell as "verb = built-from"
+    (falar = falaram); the part after "=" is kept as built_from.
+    """
     for licao, index, section, t in tables():
         if (licao, index) not in VERB_ROW_TABLES:
             continue
-        rows = [[cell_text(c) for c in r.find_all(["td", "th"])]
-                for r in t.find_all("tr")]
-        for verb, col in zip(rows[0], zip(*rows[1:])):
+        rows = table_rows(t)
+        for top, col in zip(rows[0], zip(*rows[1:])):
+            verb, _, built_from = top.partition(" = ")
             verb = TYPOS.get(verb.lower(), verb.lower())
             for person, form in zip(PERSONS_ROWS, col):
                 yield {"licao": licao, "table": index, "section": section,
                        "type": "form", "verb": verb, "tense": section,
-                       "person": person, "form": TYPOS.get(form, form)}
+                       "person": person, "form": TYPOS.get(form, form),
+                       "built_from": built_from or None}
+
+
+COMMAND_TABLES = {(13, 29), (13, 30), (13, 31), (13, 32)}
+PERSONS_COMMANDS = ["você", "nós", "vocês"]
+
+
+def command_records():
+    """Commands: verb on top (IR), then você, nós, vocês. Forms kept with ! and *."""
+    for licao, index, section, t in tables():
+        if (licao, index) not in COMMAND_TABLES:
+            continue
+        rows = table_rows(t)
+        verb = rows[0][0].lower()
+        for person, row in zip(PERSONS_COMMANDS, rows[1:]):
+            yield {"licao": licao, "table": index, "section": section,
+                   "type": "form", "verb": verb, "tense": section,
+                   "person": person, "form": row[0]}
+
+
+def personal_infinitive_records():
+    """28/0: no verb row. Row 1 (the eu form) is the infinitive, so it names the verb."""
+    for licao, index, section, t in tables():
+        if (licao, index) != (28, 0):
+            continue
+        rows = table_rows(t)
+        for col in zip(*rows):
+            verb = col[0].lower()
+            for person, form in zip(PERSONS_ROWS, col):
+                yield {"licao": licao, "table": index, "section": section,
+                       "type": "form", "verb": verb, "tense": section,
+                       "person": person, "form": form}
+
+
+# grid table -> (title table, header table), all in Lição 29
+TITLE_HEADER_GRIDS = {(29, 2): (0, 1), (29, 5): (3, 4)}
+
+
+def title_header_grid_records():
+    """29/2 and 29/5: verbs in a title table, tenses in a header table,
+    then a grid with two columns per verb (present indicative, present subjunctive).
+    """
+    ts = {(licao, index): (section, t) for licao, index, section, t in tables()}
+    for (licao, index), (title_i, header_i) in TITLE_HEADER_GRIDS.items():
+        section, grid = ts[(licao, index)]
+        verbs = [v.lower() for v in table_rows(ts[(licao, title_i)][1])[0]]
+        tenses = [TYPOS.get(h, h) for h in table_rows(ts[(licao, header_i)][1])[0]]
+        rows = table_rows(grid)
+        for j, col in enumerate(zip(*rows)):
+            for person, form in zip(PERSONS_ROWS, col):
+                yield {"licao": licao, "table": index, "section": section,
+                       "type": "form", "verb": verbs[j // 2], "tense": tenses[j],
+                       "person": person, "form": form}
+
+
+def que_records():
+    """15/0: one column per ending group (-AR, -ER, -IR).
+    Row 2 is the eu present form it's built from (falo); then 4 "que" rows.
+    """
+    for licao, index, section, t in tables():
+        if (licao, index) != (15, 0):
+            continue
+        rows = table_rows(t)
+        for col in zip(*rows):
+            group, built_from, forms = col[0], col[1], col[2:]
+            for person, form in zip(PERSONS_ROWS, forms):
+                yield {"licao": licao, "table": index, "section": section,
+                       "type": "form", "verb": None, "tense": section,
+                       "person": person, "form": form,
+                       "built_from": built_from, "group": group}
 
 
 if __name__ == "__main__":
@@ -123,5 +207,3 @@ if __name__ == "__main__":
     print(sum(1 for r in records if not r["pt"] or not r["en"]), "with an empty side")
     for r in records[:3]:
         print(r)
-
-
