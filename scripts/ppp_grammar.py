@@ -65,7 +65,25 @@ def title_grid_records():
             yield {"licao": licao, "table": index, "section": section,
                    "type": "form", "verb": verb, "tense": section,
                    "person": person, "form": form}           
-                
+
+def pair_grid_records():
+    ts = list(tables())
+    for a, b in zip(ts, ts[1:]):
+        if a[0] != b[0] or kind(a[3]) != "pairs" or kind(b[3]) != "grid":
+            continue
+        pairs, _ = table_pairs(a[3])
+        if len(pairs) != 1 or not pairs[0][0].split()[0].isupper():
+            continue
+        licao, index, section, grid = b
+        pt, en = pairs[0]
+        verb = pt.split()[0].lower()
+        tense = en.split(" in the ")[-1] if licao == 10 else section
+        cells = [cell_text(td) for td in grid.find_all("td")]
+        for person, form in zip(PERSONS_2X2, cells):
+            yield {"licao": licao, "table": index, "section": section,
+                   "type": "form", "verb": verb, "tense": tense,
+                   "person": person, "form": form}              
+
 if __name__ == "__main__":
     records = list(pair_records())
     print(len(records), "pairs")
