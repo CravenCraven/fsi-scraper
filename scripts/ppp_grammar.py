@@ -5,7 +5,7 @@ Book: Português para principiantes (UW-Madison), CC BY-NC-SA 4.0.
 
 from bs4 import BeautifulSoup
 
-from ppp_helpers import epub, pages, kind,  table_pairs
+from ppp_helpers import epub, pages, kind,  table_pairs, cell_text
 
 
 def licao_number(name):
@@ -41,6 +41,30 @@ def pair_records():
                 "pt": pt,
                 "en": en,
             }
+
+
+PERSONS_2X2 = ["eu", "nós", "você/ele/ela", "vocês/eles/elas"]
+
+
+def verb_from_title(title):
+    name = title.get_text(strip=True).split(": ")[-1]
+    if name == "SER/IR":
+        return name.lower()
+    return name.replace("/", "").lower()
+
+
+def title_grid_records():
+    ts = list(tables())
+    for a, b in zip(ts, ts[1:]):
+        if a[0] != b[0] or kind(a[3]) != "title" or kind(b[3]) != "grid":
+            continue
+        licao, index, section, grid = b
+        verb = verb_from_title(a[3])
+        cells = [cell_text(td) for td in grid.find_all("td")]
+        for person, form in zip(PERSONS_2X2, cells):
+            yield {"licao": licao, "table": index, "section": section,
+                   "type": "form", "verb": verb, "tense": section,
+                   "person": person, "form": form}           
                 
 if __name__ == "__main__":
     records = list(pair_records())
