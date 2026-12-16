@@ -45,8 +45,7 @@ def pair_records():
 
 PERSONS_2X2 = ["eu", "nós", "você/ele/ela", "vocês/eles/elas"]
 
-TYPOS = {"incluimos": "incluímos"}
-
+TYPOS = {"incluimos": "incluímos", "inlfuir": "influir"}
 def verb_from_title(title):
     name = title.get_text(strip=True).split(": ")[-1]
     if name == "SER/IR":
@@ -65,7 +64,7 @@ def title_grid_records():
         for person, form in zip(PERSONS_2X2, cells):
             yield {"licao": licao, "table": index, "section": section,
                    "type": "form", "verb": verb, "tense": section,
-                   "person": person, "form": form}           
+                   "person": person, "form": form}
 
 def pair_grid_records():
     ts = list(tables())
@@ -83,7 +82,7 @@ def pair_grid_records():
         for person, form in zip(PERSONS_2X2, cells):
             yield {"licao": licao, "table": index, "section": section,
                    "type": "form", "verb": verb, "tense": tense,
-                   "person": person, "form": form}              
+                   "person": person, "form": form}
 
 def bare_grid_records():
     done = {(r["licao"], r["table"]) for r in list(title_grid_records()) + list(pair_grid_records())}
@@ -98,6 +97,24 @@ def bare_grid_records():
             yield {"licao": licao, "table": index, "section": section,
                    "type": kind_of, "verb": None, "tense": section,
                    "person": person, "form": TYPOS.get(form, form)}
+
+VERB_ROW_TABLES = {(15, 2), (29, 6), (29, 7), (29, 8)}
+PERSONS_ROWS = ["eu", "você/ele/ela", "nós", "vocês/eles/elas"]
+
+
+def verb_row_records():
+    for licao, index, section, t in tables():
+        if (licao, index) not in VERB_ROW_TABLES:
+            continue
+        rows = [[cell_text(c) for c in r.find_all(["td", "th"])]
+                for r in t.find_all("tr")]
+        for verb, col in zip(rows[0], zip(*rows[1:])):
+            verb = TYPOS.get(verb.lower(), verb.lower())
+            for person, form in zip(PERSONS_ROWS, col):
+                yield {"licao": licao, "table": index, "section": section,
+                       "type": "form", "verb": verb, "tense": section,
+                       "person": person, "form": TYPOS.get(form, form)}
+
 
 if __name__ == "__main__":
     records = list(pair_records())
