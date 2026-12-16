@@ -2,11 +2,10 @@
 
 Book: Português para principiantes (UW-Madison), CC BY-NC-SA 4.0.
 """
-from collections import Counter
 
 from bs4 import BeautifulSoup
 
-from ppp_helpers import epub, pages, kind
+from ppp_helpers import epub, pages, kind,  table_pairs
 
 
 def licao_number(name):
@@ -27,8 +26,28 @@ def tables():
                 yield licao_number(name), index, section, tag
                 index += 1
 
-
+def pair_records():
+    """Tables that pair cleanly: Portuguese with its [English]."""
+    for licao, index, section, t in tables():
+        if kind(t) != "pairs":
+            continue
+        pairs, _ = table_pairs(t)
+        for pt, en in pairs:
+            yield {
+                "licao": licao,
+                "table": index,
+                "section": section,
+                "type": "pair",
+                "pt": pt,
+                "en": en,
+            }
+                
 if __name__ == "__main__":
-    counts = Counter(kind(t) for _, _, _, t in tables())
-    for k, n in counts.most_common():
-        print(k, n)
+    records = list(pair_records())
+    print(len(records), "pairs")
+    print(len({(r["licao"], r["table"]) for r in records}), "tables")
+    print(sum(1 for r in records if not r["pt"] or not r["en"]), "with an empty side")
+    for r in records[:3]:
+        print(r)
+
+
