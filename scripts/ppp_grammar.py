@@ -45,6 +45,7 @@ def pair_records():
 
 PERSONS_2X2 = ["eu", "nós", "você/ele/ela", "vocês/eles/elas"]
 
+TYPOS = {"incluimos": "incluímos"}
 
 def verb_from_title(title):
     name = title.get_text(strip=True).split(": ")[-1]
@@ -83,6 +84,20 @@ def pair_grid_records():
             yield {"licao": licao, "table": index, "section": section,
                    "type": "form", "verb": verb, "tense": tense,
                    "person": person, "form": form}              
+
+def bare_grid_records():
+    done = {(r["licao"], r["table"]) for r in list(title_grid_records()) + list(pair_grid_records())}
+    for licao, index, section, t in tables():
+        if kind(t) != "grid" or len(t.find_all("tr")) != 2 or len(t.find_all("td")) != 4:
+            continue
+        if (licao, index) in done or licao == 26:
+            continue
+        cells = [cell_text(td) for td in t.find_all("td")]
+        kind_of = "ending" if all(c.startswith("-") for c in cells) else "form"
+        for person, form in zip(PERSONS_2X2, cells):
+            yield {"licao": licao, "table": index, "section": section,
+                   "type": kind_of, "verb": None, "tense": section,
+                   "person": person, "form": TYPOS.get(form, form)}
 
 if __name__ == "__main__":
     records = list(pair_records())
