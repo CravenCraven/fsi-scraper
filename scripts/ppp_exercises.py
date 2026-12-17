@@ -25,7 +25,9 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 EPUB = Path(".cache/ppp/ppp.epub")
 OUT = Path(".cache/ppp/exercises.json")
 
-PRACTICE = re.compile(r"Pra?c?tice\s*[–-]\s*Prática")
+PRACTICE = re.compile(
+    r"Pra?c?tice\s*[–-]\s*Prática"
+    r"|^17\.7 Review of the Subjunctive")   # 17.7 A sits under a review heading
 # "1.1 A.", "4.1 A .", "24. 1 B.", "13.3 A. Write in Portuguese:"
 LABEL = re.compile(r"^(\d+)\s*\.\s*(\d+)\s*\.?\s*([A-Z])\s*\.?\s*")
 NUMBERED = re.compile(r"^(\d+)\s*\.\s*(.+)$")
