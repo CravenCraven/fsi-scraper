@@ -1,16 +1,21 @@
-"""Pull the grammar tables out of the Português para principiantes lições.
+"""Pull the grammar out of the Português para principiantes lições:
+the tables (steps 2-4) and the explanation text around them (step 6).
 
 Book: Português para principiantes (UW-Madison), CC BY-NC-SA 4.0.
+
+Run from the fsi-scraper repo:  python scripts/ppp_grammar.py
 """
 
+import copy
 import json
 import re
 from collections import Counter
 from pathlib import Path
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from ppp_helpers import epub, pages, kind,  table_pairs, cell_text
+from ppp_exercises import Lesson, blocks, marked, PRACTICE
 
 
 def licao_number(name):
@@ -533,12 +538,230 @@ def read_twice():
     return {table: names for table, names in seen.items() if len(names) > 1}
 
 
+# ---------------------------------------------------------------------------
+# Step 6: the explanation text, sub-headings and order (Dec 17).
+#
+# * Each piece of explanation text is a record of type "explanation",
+#   placed where it sits on the page: Learning Objectives boxes, paragraphs,
+#   notes, lists that aren't vocabulary, text inside the shaded boxes
+#   around their tables, and grammar text that runs on after an exercise.
+# * A table with no records of its own (a label like SER or
+#   "[for (deadline)]", or a rule written in a table) becomes one
+#   explanation record: cells joined with " | ", rows with a new line.
+# * Every record gets `order` (counting up through each lição in the book's
+#   order) and `subsection` (the <h4> sub-heading it sits under, or None).
+# * Bold stays marked as **like this**, same as exercises.json.
+# * Left out: exercises (exercises.json), vocabulary lists (vocabulary.json),
+#   and the "Parabéns a você" song (readings.json).
+# ---------------------------------------------------------------------------
+
+HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
+INLINE = ("strong", "b", "em", "i", "span", "a", "sup", "sub", "br", "u")
+
+# Tables with no records that stay out of grammar.json.
+SKIP_TABLES = {(18, 33)}    # "Parabéns a você", already in readings.json
+
+EXPLANATION_FIELDS = ["licao", "table", "section", "type", "text"]
+
+
+def heading_of(b):
+    """The heading a block is, or wraps: <h4>…</h4> or <div><h4>…</h4></div>.
+    Lição 2's Grammar <h2> sits in a <div> with an <hr>."""
+    if b.name in HEADINGS:
+        return b
+    if b.name == "div" and not b.get("class"):
+        kids = [c for c in b.children if isinstance(c, Tag) and c.name != "hr"]
+        loose = "".join(c for c in b.children if isinstance(c, NavigableString)).strip()
+        if len(kids) == 1 and kids[0].name in HEADINGS and not loose:
+            return kids[0]
+    return None
+
+
+def in_practice(el):
+    head = el.find_previous(["h2", "h3", "h4", "h5"])
+    return bool(head and head.name == "h5" and PRACTICE.search(head.get_text()))
+
+
+def is_vocabulary(li):
+    """Same test ppp_vocabulary.py uses: a [bracketed] English, outside practice."""
+    text = "".join(t for t in li.find_all(string=True) if not t.find_parent("audio"))
+    return "[" in text and text.split("[", 1)[1].strip(" ]") != "" and not in_practice(li)
+
+
+def text_rows(el):
+    """("text", element, text) for a block with no table in it.
+    A list gives one row per item; vocabulary items are left to vocabulary.json."""
+    if el.name in ("ul", "ol"):
+        for li in el.find_all("li", recursive=False):
+            if not is_vocabulary(li):
+                yield ("text", li, marked(li))
+    else:
+        yield ("text", el, marked(el))
+
+
+def box_items(el):
+    """Walk a shaded box (or anything holding a table) in page order:
+    ("table", table) for each table, ("text", element, text) for the text
+    between them. Loose words and bold/italic runs next to each other are
+    gathered into one row."""
+    loose = []
+
+    def flush():
+        if loose:
+            holder = BeautifulSoup("<div></div>", "html.parser").div
+            for piece in loose:
+                holder.append(copy.copy(piece))
+            first = next(p for p in loose if isinstance(p, Tag) or p.strip())
+            yield ("text", first, marked(holder))
+            loose.clear()
+
+    for c in el.children:
+        if isinstance(c, NavigableString):
+            if c.strip() or loose:
+                loose.append(c)
+        elif c.name == "table":
+            yield from flush()
+            yield ("table", c)
+        elif c.find("table"):
+            yield from flush()
+            yield from box_items(c)
+        elif c.name in INLINE:
+            loose.append(c)
+        elif c.name == "h3":
+            yield from flush()      # the box's own title is its section
+        else:
+            yield from flush()
+            yield from text_rows(c)
+    yield from flush()
+
+
+def page_items(licao, page):
+    """Everything on one lição page, in order: ("table", table) and
+    ("text", element, text), each with True if it runs on after an exercise.
+    Exercises and the Vocabulary part only give their tables (so each table
+    gets its place); their text is left out."""
+    root = page.find("div", class_="ugc") or page.body
+    lesson = Lesson(licao, None)    # the same walk exercises.json does
+    zone = "before"
+    for b in blocks(root):
+        skipped_before = len(lesson.skipped)
+        lesson.visit(b)
+        h = heading_of(b)
+        if h is not None:
+            if h.name == "h2":
+                zone = h.get_text().split()[0].lower().rstrip("-")
+            continue
+        exercise = lesson.in_practice and len(lesson.skipped) == skipped_before
+        after_exercise = lesson.in_practice and not exercise
+        if exercise or zone == "vocabulary":
+            items = [("table", t) for t in ([b] if b.name == "table" else b.find_all("table"))]
+        elif b.name == "table":
+            items = [("table", b)]
+        elif "textbox" in (b.get("class") or []) or b.find("table"):
+            items = box_items(b)
+        else:
+            items = text_rows(b)
+        for item in items:
+            yield item, after_exercise
+
+
+def subsection_of(el, pos):
+    """The <h4> above el, if no <h3> or <h2> comes between them."""
+    h4 = next((h for h in el.find_all_previous("h4") if not h.find_parent("table")), None)
+    if h4 is None:
+        return None
+    for name in ("h3", "h2"):
+        other = el.find_previous(name)
+        if other is not None and pos[id(other)] > pos[id(h4)]:
+            return None
+    return " ".join(h4.get_text().split())
+
+
+def section_of(el):
+    h = el.find_previous("h3")     # same as tables(): the last <h3> above
+    return " ".join(h.get_text().split()) if h else None
+
+
+def table_text(t):
+    rows = [[marked(c) for c in r.find_all(["td", "th"])] for r in t.find_all("tr")]
+    rows = [" | ".join(c for c in r if c) for r in rows]
+    return "\n".join(r for r in rows if r)
+
+
+def with_explanations(records):
+    """Add the explanation records, then number everything in page order."""
+    by_table = {}
+    for r in records:
+        by_table.setdefault((r["licao"], r["table"]), []).append(r)
+
+    out = []
+    stats = Counter()
+    for name in pages:
+        licao = licao_number(name)
+        page = BeautifulSoup(epub.read(name), "html.parser")
+        index = {id(t): i for i, t in enumerate(page.find_all("table"))}
+        pos = {id(t): i for i, t in enumerate(page.find_all(True))}
+        order = 0
+        placed = set()
+
+        for item, after_exercise in page_items(licao, page):
+            el = item[1]
+            sub = subsection_of(el, pos)
+            if item[0] == "table":
+                i = index[id(el)]
+                placed.add(i)
+                recs = by_table.pop((licao, i), None)
+                if recs:
+                    for r in recs:
+                        order += 1
+                        out.append({**r, "order": order, "subsection": sub})
+                    continue
+                if (licao, i) in SKIP_TABLES:
+                    stats["tables left out (song)"] += 1
+                    continue
+                text, table, how = table_text(el), i, "from tables with no records"
+            else:
+                text, table = item[2], None
+                how = ("Learning Objectives" if el.find_parent(class_="learning-objectives")
+                       else "after an exercise" if after_exercise
+                       else "text on the grammar pages")
+            if not text or text == "****":
+                continue
+            order += 1
+            stats[how] += 1
+            out.append({"licao": licao, "table": table, "section": section_of(el),
+                        "type": "explanation", "text": text,
+                        "order": order, "subsection": sub})
+
+        missing = set(index.values()) - placed
+        assert not missing, f"lição {licao}: tables never reached {sorted(missing)}"
+
+    assert not by_table, f"records never placed: {sorted(by_table)}"
+    return out, stats
+
+
+FRONT = ["licao", "order", "table", "section", "subsection", "type"]
+
+
+def tidy(r):
+    """Same fields in the same order for every record of a type."""
+    return {**{f: r.get(f) for f in FRONT}, **{k: v for k, v in r.items() if k not in FRONT}}
+
+
 if __name__ == "__main__":
-    records = all_records()
+    tables_only = all_records()
+    records, stats = with_explanations(tables_only)
+    records = [tidy(r) for r in sorted(records, key=lambda r: (r["licao"], r["order"]))]
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(records, ensure_ascii=False, indent=2))
     print(len(records), "records written to", OUT)
     for kind_of, n in Counter(r["type"] for r in records).most_common():
         print(" ", kind_of, n)
-    print(len({(r["licao"], r["table"]) for r in records}), "tables")
+    print(len({(r["licao"], r["table"]) for r in tables_only}), "tables with records")
     print("tables read twice:", read_twice() or "none")
+    print()
+    print("explanation records:")
+    for how, n in stats.items():
+        print(f"  {how}: {n}")
+    under = sum(1 for r in records if r["subsection"])
+    print(under, "records under a sub-heading")
