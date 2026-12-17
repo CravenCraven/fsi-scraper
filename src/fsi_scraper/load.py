@@ -58,7 +58,7 @@ ON CONFLICT (slug) DO UPDATE SET
 UPSERT_LESSON = """
 INSERT INTO lesson (course, number, location, title)
 VALUES (%s, %s, %s, %s)
-ON CONFLICT (course, number) DO UPDATE SET
+ON CONFLICT (course, part, number) DO UPDATE SET
     location = EXCLUDED.location,
     title = EXCLUDED.title
 RETURNING id
