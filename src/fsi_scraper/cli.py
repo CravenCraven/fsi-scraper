@@ -9,6 +9,9 @@ nothing and downloads no course material.
 
 `load` writes the file list and the parsed lessons into Postgres.
 
+`load-ppp` writes Português para principiantes (the JSON files the
+scripts/ppp_*.py scripts made) into the segments table.
+
 `export` reads a small sample back out of Postgres as JSON for the demo page.
 
 Some courses are one page; others are an index plus a page per unit. The
@@ -29,7 +32,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from . import export, fetch, load, parse_cob, parse_fast
+from . import export, fetch, load, load_ppp, parse_cob, parse_fast
 from .models import Resource
 from .sources import base, coerll_cob, fsi_fast, fsi_programmatic  # noqa: F401
 
@@ -301,6 +304,34 @@ def cmd_load(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_load_ppp(args: argparse.Namespace) -> int:
+    import psycopg
+
+    folder = Path(args.dir)
+    epub = folder / "ppp.epub"
+    missing = [f for f in ("dialogues", "vocabulary", "grammar", "prelim",
+                           "readings", "exercises")
+               if not (folder / f"{f}.json").exists()]
+    if missing or not epub.exists():
+        print(f"missing in {folder}: "
+              + ", ".join([f"{m}.json" for m in missing]
+                          + ([] if epub.exists() else ["ppp.epub"]))
+              + " -- run the scripts/ppp_*.py scripts first", file=sys.stderr)
+        return 1
+
+    lessons = load_ppp.build(folder)
+    paths = {s.audio for ls in lessons for s in ls.segments if s.audio}
+    audio = load_ppp.audio_info(epub, paths)
+
+    with psycopg.connect(load.database_url()) as conn:
+        counts = load_ppp.load(conn, lessons, audio)
+
+    n_lessons, n_segments, n_audio = counts
+    print(f"ppp: loaded {n_lessons} lessons, {n_segments} segments, "
+          f"{n_audio} audio files", file=sys.stderr)
+    return 0
+
+
 def cmd_export(args: argparse.Namespace) -> int:
     import psycopg
 
@@ -364,6 +395,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="seconds between HTTP requests (default 1.0)")
     lo.add_argument("--cache", help="directory to cache fetched pages in")
     lo.set_defaults(func=cmd_load)
+
+    pp = sub.add_parser("load-ppp",
+                        help="write Português para principiantes into segments")
+    pp.add_argument("--dir", default=".cache/ppp",
+                    help="where the JSON files and ppp.epub are")
+    pp.set_defaults(func=cmd_load_ppp)
 
     ex = sub.add_parser("export", help="write a JSON sample for the demo page")
     ex.add_argument("--out", default="corpus-sample.json")

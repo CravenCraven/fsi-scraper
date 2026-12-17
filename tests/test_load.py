@@ -47,7 +47,8 @@ def db():
             admin.execute(f"create database {TEST_DB}")
     with psycopg.connect(TEST_URL) as conn:
         conn.execute(SCHEMA.read_text())
-        conn.execute("truncate segment_audio, segments, video, dialog_line, lesson, resource, course")
+        conn.execute("truncate segment_audio, segments, video,"
+                     " dialog_line, lesson, resource, course")
     return TEST_URL
 
 
