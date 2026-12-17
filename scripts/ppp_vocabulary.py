@@ -9,6 +9,18 @@ from bs4 import BeautifulSoup
 EPUB = Path(".cache/ppp/ppp.epub")
 OUT = Path(".cache/ppp/vocabulary.json")
 
+# P6-16: 93 mp3s in the EPUB are saved web error pages (500 / 404), not audio.
+# They're all under 1 KB; the smallest real clip is about 13 KB.
+STUB_BYTES = 1024
+
+
+def broken_clips(epub):
+    return {
+        Path(i.filename).name
+        for i in epub.infolist()
+        if i.filename.lower().endswith(".mp3") and i.file_size < STUB_BYTES
+    }
+
 
 def parse_li(li):
     text = "".join(t for t in li.find_all(string=True) if not t.find_parent("audio"))
@@ -25,8 +37,10 @@ def parse_li(li):
 def main():
     epub = zipfile.ZipFile(EPUB)
     pages = sorted(n for n in epub.namelist() if "-licao-" in n)
+    broken = broken_clips(epub)
 
     words = []
+    dropped = 0
     for name in pages:
         licao = int(re.search(r"licao-(\d+)", name).group(1))
         soup = BeautifulSoup(epub.read(name), "html.parser")
@@ -35,6 +49,9 @@ def main():
             rec = parse_li(li)
             if not rec["en"]:
                 continue
+            if rec["audio"] and Path(rec["audio"]).name in broken:
+                rec["audio"] = None
+                dropped += 1
             h = li.find_previous("h3")
             words.append({
                 "licao": licao,
@@ -45,6 +62,7 @@ def main():
     OUT.write_text(json.dumps(words, ensure_ascii=False, indent=2))
     with_audio = sum(1 for w in words if w["audio"])
     print(len(words), "words |", with_audio, "with audio | written to", OUT)
+    print(len(broken), "broken clips in the EPUB |", dropped, "words set to no audio")
 
 
 if __name__ == "__main__":
